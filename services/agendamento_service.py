@@ -653,6 +653,21 @@ def cancelar_agendamento_service(db, agendamento_id: int, usuario_logado):
     # P11-A85: um atendimento com comanda vinculada nao pode
     # liberar uma reserva por simples cancelamento de agenda.
     # A reversao financeira da comanda exige fluxo proprio.
+    if (agendamento.tipo_atendimento or "").lower() == "plano":
+        comanda_vinculada = (
+            db.query(models.Comanda.id)
+            .filter(
+                models.Comanda.barbearia_id == agendamento.barbearia_id,
+                models.Comanda.agendamento_id == agendamento.id,
+            )
+            .first()
+        )
+        if comanda_vinculada is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Agendamento vinculado a comanda; cancelamento protegido.",
+            )
+
     import os
     if (
         os.getenv("BARBSIST_CICLOS_PAGAMENTO_OPTIN", "NAO")
@@ -673,19 +688,6 @@ def cancelar_agendamento_service(db, agendamento_id: int, usuario_logado):
             raise HTTPException(
                 status_code=409,
                 detail="Reserva sem vinculo financeiro valido; requer conciliacao.",
-            )
-        comanda_vinculada = (
-            db.query(models.Comanda.id)
-            .filter(
-                models.Comanda.barbearia_id == agendamento.barbearia_id,
-                models.Comanda.agendamento_id == agendamento.id,
-            )
-            .first()
-        )
-        if comanda_vinculada is not None:
-            raise HTTPException(
-                status_code=409,
-                detail="Agendamento vinculado a comanda; cancelamento protegido.",
             )
         # Reavaliar status apos adquirir bloqueio da assinatura.
         db.refresh(agendamento)

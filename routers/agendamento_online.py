@@ -848,7 +848,6 @@ def cancelar_agendamento_online(
         db=db,
         agendamento_id=agendamento_id,
         usuario_logado=criar_contexto_publico(barbearia.id),
-        observacao_cancelamento="Cancelado pelo cliente via portal online.",
     )
     return {
         "mensagem": "Agendamento cancelado com sucesso.",
