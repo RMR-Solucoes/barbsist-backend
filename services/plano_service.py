@@ -380,11 +380,27 @@ def criar_plano_service(
                 detail="O nome do plano é obrigatório.",
             )
 
+        # BARBSIST_Z54_W: impedir planos novos sem cobertura.
+        if not dados.servicos_ids:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Selecione pelo menos um servico "
+                    "para cadastrar o plano."
+                ),
+            )
+
         servicos_ids = validar_servicos_plano(
             db=db,
             servicos_ids=dados.servicos_ids,
             usuario_logado=usuario_logado,
         )
+
+        if not servicos_ids:
+            raise HTTPException(
+                status_code=400,
+                detail="Nenhum servico valido foi selecionado.",
+            )
 
         plano_existente = (
             consultar_da_barbearia(
@@ -525,11 +541,29 @@ def atualizar_plano_service(
                 ),
             )
 
-        servicos_ids = validar_servicos_plano(
-            db=db,
-            servicos_ids=dados.servicos_ids,
-            usuario_logado=usuario_logado,
+        # BARBSIST_Z54_Q: proteger clientes HTTP legados.
+        campo_servicos_enviado = (
+            "servicos_ids" in dados.model_fields_set
         )
+
+        if campo_servicos_enviado:
+            if not dados.servicos_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Selecione pelo menos um servico para o plano. "
+                        "A remocao integral dos vinculos foi bloqueada."
+                    ),
+                )
+
+            servicos_ids = validar_servicos_plano(
+                db=db,
+                servicos_ids=dados.servicos_ids,
+                usuario_logado=usuario_logado,
+            )
+        else:
+            # Requisicao antiga: preservar os vinculos existentes.
+            servicos_ids = None
 
         plano.nome = nome
         plano.descricao = dados.descricao
@@ -540,17 +574,18 @@ def atualizar_plano_service(
         plano.quantidade_servicos = dados.quantidade_servicos
         plano.validade_dias = dados.validade_dias
 
-        (
-            db.query(models.PlanoServico)
-            .filter(models.PlanoServico.plano_id == plano.id)
-            .delete(synchronize_session=False)
-        )
+        if campo_servicos_enviado:
+            (
+                db.query(models.PlanoServico)
+                .filter(models.PlanoServico.plano_id == plano.id)
+                .delete(synchronize_session=False)
+            )
 
-        criar_vinculos_servicos_plano(
-            db=db,
-            plano_id=plano.id,
-            servicos_ids=servicos_ids,
-        )
+            criar_vinculos_servicos_plano(
+                db=db,
+                plano_id=plano.id,
+                servicos_ids=servicos_ids,
+            )
 
         db.commit()
         db.refresh(plano)
