@@ -170,6 +170,9 @@ class ClienteComAssinaturaResponse(
         int
     ] = None
 
+    creditos_livres: Optional[int] = None
+    creditos_reservados: Optional[int] = None
+
     class Config:
         from_attributes = True
 

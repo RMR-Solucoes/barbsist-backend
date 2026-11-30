@@ -11,6 +11,8 @@ from auth.tenant import (
     obter_barbearia_usuario
 )
 
+from services.saldo_exibicao_assinatura import calcular_resumo_creditos_assinatura
+
 from services.plano_service import (
     atualizar_status_assinatura
 )
@@ -503,7 +505,19 @@ def listar_clientes_com_assinaturas_service(
                 .first()
 )
 
+        resumo_creditos = (
+            calcular_resumo_creditos_assinatura(
+                db, assinatura_atual
+            )
+            if assinatura_atual is not None
+            else {
+                "creditos_livres": None,
+                "creditos_reservados": None,
+            }
+        )
+
         resultado.append({
+            **resumo_creditos,
             "id": cliente.id,
             "numero_sequencial": (
                 cliente.numero_sequencial

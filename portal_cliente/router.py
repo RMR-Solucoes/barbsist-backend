@@ -444,7 +444,15 @@ def minha_assinatura(
     if assinatura is None:
         return None
 
+    from services.saldo_exibicao_assinatura import (
+        calcular_resumo_creditos_assinatura,
+    )
+    resumo_creditos = calcular_resumo_creditos_assinatura(
+        db, assinatura
+    )
+
     return {
+        **resumo_creditos,
         "id": assinatura.id,
         "plano": _plano_resumo(assinatura.plano),
         "plano_programado": _plano_resumo(assinatura.plano_programado),

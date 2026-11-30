@@ -126,6 +126,8 @@ class PortalAssinaturaResponse(BaseModel):
     valor_proxima_cobranca: float | None = None
     usos_disponiveis: int
     usos_proximo_ciclo: int | None = None
+    creditos_livres: int | None = None
+    creditos_reservados: int | None = None
     status: str
     status_pagamento: str
 
