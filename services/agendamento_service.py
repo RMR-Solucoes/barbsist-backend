@@ -323,6 +323,53 @@ def _preco_vinculo_ou_catalogo(vinculo, servico):
     return servico.preco
 
 
+def _wa_ativa():
+    import os
+    return os.getenv("BARBSIST_WHATSAPP_OUTBOX_ATIVA", "NAO").strip().upper() == "SIM"
+
+def _wa_validar_retorno(db, etapa, retorno):
+    """Verifica retorno do hook antes do commit quando WhatsApp esta ativo."""
+    permitidos = {
+        "REGISTRO": {"REGISTRADO", "SEM_EVENTOS_AUTORIZADOS", "SEM_EVENTOS_PROGRAMAVEIS"},
+        "INVALIDACAO": {"INVALIDADOS", "SEM_PENDENTES"},
+    }
+    if retorno not in permitidos[etapa]:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail=f"WhatsApp: falha na etapa {etapa}; operacao nao confirmada.",
+        )
+    return retorno
+
+def _wa_invalidar_agendamento(db, agendamento, usuario_logado):
+    if not _wa_ativa():
+        return "DESATIVADO"
+    # Flush da mutacao obrigatoria e dos outros objetos ANTES do savepoint.
+    # Falha do agendamento continua sujeita ao rollback da transacao normal.
+    db.flush()
+    from whatsapp_candidato.invalidacao_hook import invalidar_opcional
+    retorno = invalidar_opcional(
+        db, obter_barbearia_id(usuario_logado), agendamento.id
+    )
+    return _wa_validar_retorno(db, "INVALIDACAO", retorno)
+
+def _wa_registrar_reagendamento(db, agendamento, usuario_logado):
+    if not _wa_ativa():
+        return "DESATIVADO"
+    barbearia_id = obter_barbearia_id(usuario_logado)
+    cliente = (
+        db.query(models.Cliente)
+        .filter(models.Cliente.id == agendamento.cliente_id,
+                models.Cliente.barbearia_id == barbearia_id)
+        .first()
+    )
+    if cliente is None:
+        return _wa_validar_retorno(db, "REGISTRO", "CLIENTE_NAO_VALIDADO")
+    from whatsapp_candidato.hook import registrar_candidato
+    retorno = registrar_candidato(db, agendamento, cliente, barbearia_id)
+    return _wa_validar_retorno(db, "REGISTRO", retorno)
+
+
 def criar_agendamento_service(db, dados, usuario_logado):
     barbearia_id = obter_barbearia_id(usuario_logado)
 
@@ -565,6 +612,15 @@ def criar_agendamento_service(db, dados, usuario_logado):
                 )
             )
 
+        # A20: registro opcional na mesma transacao, antes do commit.
+        if _wa_ativa():
+            if cliente is None:
+                _wa_validar_retorno(db, "REGISTRO", "CLIENTE_NAO_VALIDADO")
+            db.flush()
+            from whatsapp_candidato.hook import registrar_candidato
+            retorno = registrar_candidato(db, agendamento, cliente, barbearia_id)
+            _wa_validar_retorno(db, "REGISTRO", retorno)
+
         # F2.3E: evento transacional, desativado ate migracao homologada.
         import os
 
@@ -700,6 +756,7 @@ def cancelar_agendamento_service(db, agendamento_id: int, usuario_logado):
             )
 
     agendamento.status = "cancelado"
+    _wa_invalidar_agendamento(db, agendamento, usuario_logado)
 
     db.commit()
     db.refresh(agendamento)
@@ -984,6 +1041,8 @@ def reagendar_agendamento_service(
     agendamento.data_hora_inicio = nova_data_hora_inicio
     agendamento.data_hora_fim = novo_fim
     agendamento.status = "reagendado"
+    _wa_invalidar_agendamento(db, agendamento, usuario_logado)
+    _wa_registrar_reagendamento(db, agendamento, usuario_logado)
 
     db.commit()
     db.refresh(agendamento)
