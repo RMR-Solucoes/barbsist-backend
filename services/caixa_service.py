@@ -1,6 +1,9 @@
+import logging
 from fastapi import HTTPException, status
 
 import models
+
+logger = logging.getLogger(__name__)
 
 from auth.tenant import (
     consultar_da_barbearia,
@@ -16,6 +19,7 @@ TIPOS_MOVIMENTACAO = {
 ORIGENS_MOVIMENTACAO = {
     "MANUAL",
     "COMANDA",
+    "VENDA",
     "PLANO",
     "CONTA_RECEBER",
     "CONTA_PAGAR",
@@ -141,6 +145,7 @@ def criar_movimentacao_caixa(
 
     origens_idempotentes = {
         "COMANDA",
+        "VENDA",
         "CONTA_RECEBER",
         "CONTA_PAGAR",
     }
@@ -315,18 +320,13 @@ def registrar_movimentacao_caixa(
         db.rollback()
         raise
 
-    except Exception as erro:
+    except Exception:
         db.rollback()
-
+        logger.exception("Falha interna ao registrar movimentacao de caixa")
         raise HTTPException(
-            status_code=(
-                status.HTTP_500_INTERNAL_SERVER_ERROR
-            ),
-            detail=(
-                "Erro ao registrar movimentação "
-                f"de caixa: {erro}"
-            ),
-        )
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Nao foi possivel registrar a movimentacao de caixa.",
+        ) from None
 
 
 def listar_caixa_service(

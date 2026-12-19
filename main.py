@@ -67,11 +67,16 @@ from schemas import (
 
 
 AMBIENTE = os.getenv("AMBIENTE", "desenvolvimento").strip().lower()
-EM_PRODUCAO = AMBIENTE in {"producao", "production", "prod"}
+EM_PRODUCAO = (
+    AMBIENTE in {"producao", "production", "prod"}
+    or bool(os.getenv("RAILWAY_ENVIRONMENT_ID"))
+    or bool(os.getenv("RAILWAY_SERVICE_ID"))
+)
+AUTO_CREATE_TABLES = os.getenv("BARBSIST_AUTO_CREATE_TABLES", "SIM").strip().upper() == "SIM"
 
 # Em desenvolvimento, facilita a criação inicial do SQLite.
 # Em produção, o schema deve ser controlado por migrações versionadas.
-if not EM_PRODUCAO:
+if not EM_PRODUCAO and AUTO_CREATE_TABLES:
     Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
@@ -161,3 +166,14 @@ if _barbsist_notificacoes_os.getenv(
     from notificacoes.router import router as _notificacoes_router
 
     app.include_router(_notificacoes_router)
+
+# COM12-C: somente API administrativa candidata local.
+from services.com12_ativacao import api_local as _com12_api_local
+if _com12_api_local():
+    from routers import comissoes_v2
+    app.include_router(comissoes_v2.router)
+else:
+    from services.com12_ativacao import api_consulta_producao as _com12_consulta
+    if _com12_consulta():
+        from routers import comissoes_v2_consulta
+        app.include_router(comissoes_v2_consulta.router)

@@ -382,6 +382,17 @@ def adicionar_servico_na_comanda(
         )
     )
 
+    from services.com12_ativacao import preparar as _com12_preparar
+    if _com12_preparar(db, comanda.barbearia_id):
+        comanda = (
+            db.query(models.Comanda)
+            .filter(models.Comanda.id == comanda_id,
+                    models.Comanda.barbearia_id == comanda.barbearia_id)
+            .populate_existing()
+            .with_for_update(of=models.Comanda)
+            .one()
+        )
+
     _validar_acesso_barbeiro(
         usuario_logado,
         comanda,
@@ -481,6 +492,17 @@ def adicionar_produto_na_comanda(
             "Comanda não encontrada ou já fechada."
         )
     )
+
+    from services.com12_ativacao import preparar as _com12_preparar
+    if _com12_preparar(db, comanda.barbearia_id):
+        comanda = (
+            db.query(models.Comanda)
+            .filter(models.Comanda.id == comanda_id,
+                    models.Comanda.barbearia_id == comanda.barbearia_id)
+            .populate_existing()
+            .with_for_update(of=models.Comanda)
+            .one()
+        )
 
     _validar_acesso_barbeiro(
         usuario_logado,

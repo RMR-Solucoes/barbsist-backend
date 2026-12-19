@@ -17,6 +17,8 @@ from auth.tenant import (
     validar_ids_da_barbearia,
 )
 from services.caixa_service import registrar_entrada_caixa
+from services.com12_ativacao import preparar as com12_preparar
+from services.com11_transacional import registrar as com11_registrar
 
 
 # =========================
@@ -329,6 +331,8 @@ def _registrar_historico_pagamento(
     observacoes,
     usuario_logado,
 ):
+    if com12_preparar(db, assinatura.barbearia_id):
+        raise RuntimeError("Fluxo de historico legado nao homologado para COM12")
     agora = datetime.now()
 
     registrar_entrada_caixa(
@@ -1747,6 +1751,8 @@ def confirmar_pagamento_assinatura_service(
                 detail="Assinatura não encontrada.",
             )
 
+        com12_preparar(db, assinatura_bloqueada.barbearia_id)
+
         _validar_pagamento_nao_duplicado(
             db,
             assinatura_bloqueada.id,
@@ -1887,6 +1893,11 @@ def confirmar_pagamento_assinatura_service(
                 agora=agora,
             )
             db.flush()
+
+        # COM11-B: pagamento/ciclo ja possuem identidade; sem commit proprio.
+        com11_registrar(db, "PAGAMENTO_PLANO", pagamento,
+                         contexto=(assinatura_bloqueada, plano, usuario_id),
+                         tenant=assinatura_bloqueada.barbearia_id)
 
         if realizar_commit:
             db.commit()

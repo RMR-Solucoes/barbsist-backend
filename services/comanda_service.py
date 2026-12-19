@@ -8,6 +8,8 @@ import models
 
 from services.caixa_service import registrar_entrada_caixa
 from services.comissao_service import calcular_e_registrar_comissao
+from services.com12_ativacao import preparar as com12_preparar
+from services.com11_transacional import registrar as com11_registrar, itens_avulsos as com11_itens_avulsos
 from services.plano_service import (
     atualizar_status_assinatura,
     usar_plano_service,
@@ -705,6 +707,8 @@ def fechar_comanda_service(
             usuario_logado=usuario_logado,
         )
 
+        com12_preparar(db, comanda.barbearia_id)
+
         if comanda.status != "aberta":
             raise HTTPException(
                 status_code=404,
@@ -855,6 +859,10 @@ def fechar_comanda_service(
                 usuario_id=getattr(usuario_logado, "id", None),
             )
 
+        # COM11-B: mesma transacao, inclusive no webhook. Desativada por padrao.
+        com11_registrar(db, "COMANDA", comanda, itens, usuario_logado,
+                         tenant=comanda.barbearia_id)
+
         valor_comissao = 0.0
 
         if comanda.barbeiro_id is not None:
@@ -863,7 +871,7 @@ def fechar_comanda_service(
                     db=db,
                     barbeiro_id=comanda.barbeiro_id,
                     comanda_id=comanda.id,
-                    itens=itens,
+                    itens=com11_itens_avulsos(db, itens),
                     usuario_logado=usuario_logado
                 )
             )
