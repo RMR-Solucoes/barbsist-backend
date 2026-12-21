@@ -19,6 +19,7 @@ from services.estoque_service import (
 
 from services.com12_ativacao import preparar as com12_preparar, preparar_venda as com16_preparar_venda
 from services.com11_transacional import ativo as com11_ativo, registrar as com11_registrar, solicitado as com11_solicitado
+from services.com20_financeiro import elegivel as com20_elegivel
 from services.caixa_service import (
     registrar_entrada_caixa,
 )
@@ -141,12 +142,13 @@ def buscar_venda_service(
     return venda
 
 
-def _buscar_venda_para_mutacao_com11(db, venda_id, usuario_logado, *, fechamento=False):
+def _buscar_venda_para_mutacao_com11(db, venda_id, usuario_logado, *, fechamento=False, com20_manual=False):
     if fechamento:
-        com16_preparar_venda(db, obter_barbearia_id(usuario_logado), venda_id)
+        com16_preparar_venda(db, obter_barbearia_id(usuario_logado), venda_id,
+                              origem_producao="VENDA" if com20_manual else None)
     else:
         com12_preparar(db, obter_barbearia_id(usuario_logado))
-    if not com11_ativo(db):
+    if not com11_ativo(db) and not com20_elegivel(obter_barbearia_id(usuario_logado),"VENDA",venda_id):
         return buscar_da_barbearia(
             db=db, model=models.Venda, registro_id=venda_id,
             usuario=usuario_logado,
@@ -306,9 +308,10 @@ def fechar_venda_service(
     venda_id: int,
     forma_pagamento: str,
     usuario_logado,
+    *, com20_manual: bool = False,
 ):
     try:
-        venda = _buscar_venda_para_mutacao_com11(db, venda_id, usuario_logado, fechamento=True)
+        venda = _buscar_venda_para_mutacao_com11(db, venda_id, usuario_logado, fechamento=True, com20_manual=com20_manual)
 
         if venda.status != "aberta":
             raise HTTPException(

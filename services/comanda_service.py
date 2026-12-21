@@ -699,6 +699,7 @@ def fechar_comanda_service(
     usuario_logado,
     ignorar_cobranca_online_pendente: bool = False,
     realizar_commit: bool = True,
+    *, com20_manual: bool = False,
 ):
     try:
         comanda = _buscar_comanda_para_operacao(
@@ -707,7 +708,12 @@ def fechar_comanda_service(
             usuario_logado=usuario_logado,
         )
 
-        com12_preparar(db, comanda.barbearia_id)
+        # O webhook e outros chamadores não recebem este opt-in interno.
+        com20_ativo = com12_preparar(
+            db, comanda.barbearia_id,
+            origem_producao="COMANDA" if com20_manual and not ignorar_cobranca_online_pendente else None,
+            raiz_id=comanda.id,
+        )
 
         if comanda.status != "aberta":
             raise HTTPException(
@@ -802,6 +808,7 @@ def fechar_comanda_service(
                 realizar_commit=False,
                 valor_pagamento=float(item.subtotal or 0),
                 aceitar_plano_cobrado=True,
+                com20_manual=com20_manual and com20_ativo and not ignorar_cobranca_online_pendente,
             )
 
         possui_item_plano = any(

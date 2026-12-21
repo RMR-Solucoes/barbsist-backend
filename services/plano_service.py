@@ -1201,6 +1201,7 @@ def registrar_pagamento_plano_service(db, dados, usuario_logado):
         return confirmar_pagamento_assinatura_service(
             db=db, assinatura=assinatura, plano=plano, forma_pagamento=(dados.forma_pagamento or "PIX").upper(),
             observacoes="Pagamento manual confirmado no BarbSist", usuario_id=getattr(usuario_logado, "id", None),
+            com20_manual=True,
         )
     except HTTPException:
         db.rollback(); raise
@@ -1504,6 +1505,7 @@ def renovar_assinatura_service(db, assinatura_id: int, dados, usuario_logado):
         return confirmar_pagamento_assinatura_service(
             db=db, assinatura=assinatura, plano=plano, forma_pagamento=(dados.forma_pagamento or "PIX").upper(),
             observacoes=getattr(dados, "observacoes", None) or "Renovação manual do plano", usuario_id=getattr(usuario_logado, "id", None),
+            com20_manual=True,
         )
     except HTTPException:
         db.rollback(); raise
@@ -1728,6 +1730,7 @@ def confirmar_pagamento_assinatura_service(
     realizar_commit: bool = True,
     valor_pagamento: float | None = None,
     aceitar_plano_cobrado: bool = False,
+    *, com20_manual: bool = False,
 ):
     referencia = referencia_mes or referencia_cobranca_assinatura(
         assinatura, datetime.now()
@@ -1751,7 +1754,11 @@ def confirmar_pagamento_assinatura_service(
                 detail="Assinatura não encontrada.",
             )
 
-        com12_preparar(db, assinatura_bloqueada.barbearia_id)
+        com12_preparar(
+            db, assinatura_bloqueada.barbearia_id,
+            origem_producao="PAGAMENTO_PLANO" if com20_manual else None,
+            raiz_id=assinatura_bloqueada.id,
+        )
 
         _validar_pagamento_nao_duplicado(
             db,

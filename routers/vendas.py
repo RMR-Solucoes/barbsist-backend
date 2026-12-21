@@ -144,6 +144,7 @@ def fechar_venda(
         venda_id=venda_id,
         forma_pagamento=dados.forma_pagamento,
         usuario_logado=usuario_logado,
+        com20_manual=True,
     )
 
 

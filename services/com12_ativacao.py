@@ -45,10 +45,16 @@ def _tenants(env):
         return result
     except ValueError as exc:raise FalhaComissao('Allowlist COM12 invalida') from exc
 
-def preparar(db,tenant,*,env=None):
+def preparar(db,tenant,*,env=None,origem_producao=None,raiz_id=None):
     e=os.environ if env is None else env
     if PILOTO_KEY in db.info:raise FalhaComissao('Sessao exclusiva do fechamento piloto')
     if type(tenant) is not int or tenant<=0:raise FalhaComissao('Tenant invalido')
+    # COM20: nenhuma mudança na autorização local. O caminho de produção
+    # requer sinal interno da rota manual e permissões próprias.
+    if not local(e) and not _sim(e,'BARBSIST_COM12_OPERACAO_LOCAL'):
+        from .com20_financeiro import CHAVE_PRODUCAO, preparar_producao
+        if origem_producao is not None or CHAVE_PRODUCAO in db.info:
+            return preparar_producao(db,tenant,origem=origem_producao,raiz_id=raiz_id,env=e)
     if not _sim(e,'BARBSIST_COM12_OPERACAO_LOCAL'):
         if db.info.get(FLAG):raise FalhaComissao('Sessao COM12 inesperadamente ativa')
         return False
@@ -134,9 +140,9 @@ class PortaPilotoVenda(PortaTransacional):
             raise FalhaComissao('Credito fora do piloto; reverter transacao')
         return fatos
 
-def preparar_venda(db,tenant,venda_id):
+def preparar_venda(db,tenant,venda_id,*,origem_producao=None):
     if PILOTO_KEY not in db.info:
-        return preparar(db,tenant)
+        return preparar(db,tenant,origem_producao=origem_producao,raiz_id=venda_id)
     _validar_piloto(os.environ)
     sessao,id_permitido=db.info[PILOTO_KEY]
     if sessao is not db or type(tenant) is not int or tenant!=1 or venda_id!=id_permitido:

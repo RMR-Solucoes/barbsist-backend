@@ -658,7 +658,8 @@ def fechar_comanda(
         db=db,
         comanda_id=comanda_id,
         forma_pagamento=dados.forma_pagamento,
-        usuario_logado=usuario_logado
+        usuario_logado=usuario_logado,
+        com20_manual=True,
     )
 
 @router.delete("/{comanda_id}/itens/{item_id}")

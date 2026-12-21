@@ -7,6 +7,8 @@ from database import SessionLocal
 from auth.permissions import admin_ou_gerente, permitir_perfis
 from auth.tenant import obter_barbearia_id, validar_barbearia_ativa
 from services.com12_ativacao import api_consulta_producao, esquema_pronto
+from services.com20_permissoes import admin_habilitado
+from services.com20_financeiro import marco_financeiro
 
 router=APIRouter(prefix='/comissoes-v2',tags=['Comissões V2 - consulta'])
 barbeiro_permitido=permitir_perfis(['barbeiro'])
@@ -48,9 +50,14 @@ def _ctx(db,u,*,pronto=True,proprio=False):
 
 @router.get('/estado')
 def estado(db=Depends(get_db_consulta),u=Depends(admin_ou_gerente)):
-    _ctx(db,u,pronto=False)
-    return {'estrutura_pronta':esquema_pronto(db),'operacao_homologada':False,
-            'cota_disponivel':False,'ambiente':'producao','somente_consulta':True}
+    t=_ctx(db,u,pronto=False)
+    pronto=esquema_pronto(db)
+    permitido=pronto and admin_habilitado(t)
+    marco=marco_financeiro(t) if permitido else None
+    return {'estrutura_pronta':pronto,'operacao_homologada':marco is not None,
+            'marco_financeiro':marco,'canal_financeiro':'manual' if marco is not None else None,
+            'cota_disponivel':False,'ambiente':'producao','somente_consulta':not permitido,
+            'administracao_habilitada':permitido,'configuracao_habilitada':permitido,'atribuicao_habilitada':permitido}
 
 def _livro(db,t,barbeiro,competencia,limit,offset):
     if competencia is not None and competencia.day!=1:raise HTTPException(422,'Competência exige primeiro dia do mês')
