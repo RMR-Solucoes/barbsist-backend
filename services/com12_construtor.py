@@ -4,7 +4,7 @@ Chamador precisa de autenticacao e autorizacao SaaS; nenhum commit proprio.
 import json
 from decimal import Decimal
 from .com12_politica import Decisao, escolher_regra, RegraAusente, regras_possiveis
-from .com12_repositorio import canon
+from .com12_repositorio import canon, hash_snapshot, ler_snapshot
 from .com11_transacional import Lote,EventoValidado,FalhaComissao
 from .com08_motor import Regra,Modo,dinheiro
 from .contrato_com10 import Tipo,Atribuicao,identificador
@@ -155,8 +155,38 @@ class ConstrutorLote:
             chave=f"{row['assinatura_id']}:{row['plano_id']}:{row['referencia_mes']}"
             intent,dec=self._intencao(t,tipo,chave)
             if dec is not None:self._validar_decisao(t,tipo,dec)
-            anterior=self.q("SELECT id FROM public.pagamentos_planos WHERE assinatura_id=:a AND id<>:id AND status='PAGO' LIMIT 1",a=row['assinatura_id'],id=row['id']).mappings().first()
-            natureza='RENOVACAO' if anterior is not None else 'CONTRATACAO'
+            # A raiz e a assinatura ja estao bloqueadas. Em replay, um
+            # pagamento posterior nao muda a natureza comercial ja lacrada.
+            # O COM11 confirma mais adiante a equivalencia INTEGRAL do lote
+            # reconstruido, fingerprint e creditos; nao reutilizar creditos
+            # cegamente nem aceitar mudancas na regra/base/atribuicao.
+            lacre=self.q("""SELECT id,snapshot,fingerprint FROM public.comissoes_lacres_v2
+                WHERE barbearia_id=:t AND tipo_origem='PAGAMENTO_PLANO'
+                AND origem_id=:id FOR UPDATE""",t=t,id=row['id']).mappings().one_or_none()
+            if lacre is None:
+                anterior=self.q("SELECT id FROM public.pagamentos_planos WHERE assinatura_id=:a AND id<>:id AND status='PAGO' LIMIT 1",a=row['assinatura_id'],id=row['id']).mappings().first()
+                natureza='RENOVACAO' if anterior is not None else 'CONTRATACAO'
+            else:
+                if hash_snapshot(lacre['snapshot'])!=lacre['fingerprint']:
+                    raise FalhaComissao('Fingerprint divergente')
+                historico=ler_snapshot(lacre['snapshot'])
+                if historico.chave!=(t,origem,row['id']):
+                    raise FalhaComissao('Lacre de outra origem')
+                natureza=json.loads(historico.evidencia).get('tipo_venda_plano')
+                if natureza is None:
+                    # Compatibilidade com lacre zero antigo, sem intencao
+                    # nem natureza registrada. Nao adivinhar a classificacao:
+                    # somente repetir se nenhuma das naturezas puder remunerar.
+                    if (dec is not None or historico.eventos or
+                        historico.sem_regra!=((tipo,row['id']),) or
+                        any(not self._sem_regra(t,tipo,{'plano_id':row['plano_id'],'tipo_venda_plano':n})
+                            for n in ('CONTRATACAO','RENOVACAO'))):
+                        raise FalhaComissao('Natureza historica ausente; conciliacao obrigatoria')
+                    return Lote(t,origem,row['id'],(),canon(evid),((tipo,row['id']),))
+                if natureza not in ('CONTRATACAO','RENOVACAO'):
+                    raise FalhaComissao('Natureza historica invalida')
+            # Registrar tambem a natureza do lacre zero novo, sem intencao.
+            evid.update(tipo_venda_plano=natureza)
             esc={'plano_id':row['plano_id'],'tipo_venda_plano':natureza}
             if dec is None:
                 # Vendedor nao conhecido: nao confundir regra especifica possivel com ausencia.
@@ -165,7 +195,6 @@ class ConstrutorLote:
                 omitidos.append((tipo,row['id']))
             else:
                 if dec.natureza!=natureza:raise FalhaComissao('Natureza do acordo diverge da cobranca')
-                evid.update(tipo_venda_plano=natureza)
                 try:
                     eventos.append(self._evento(t,tipo,row['id'],dinheiro(row['valor']),1,dec,esc))
                     evid['intencoes'].append(intent['id'])

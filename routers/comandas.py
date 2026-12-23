@@ -383,7 +383,9 @@ def adicionar_servico_na_comanda(
     )
 
     from services.com12_ativacao import preparar as _com12_preparar
-    if _com12_preparar(db, comanda.barbearia_id):
+    from services.com20_financeiro import elegivel as _com20_elegivel
+    if (_com12_preparar(db, comanda.barbearia_id)
+        or _com20_elegivel(comanda.barbearia_id, "COMANDA", comanda_id)):
         comanda = (
             db.query(models.Comanda)
             .filter(models.Comanda.id == comanda_id,
@@ -494,7 +496,9 @@ def adicionar_produto_na_comanda(
     )
 
     from services.com12_ativacao import preparar as _com12_preparar
-    if _com12_preparar(db, comanda.barbearia_id):
+    from services.com20_financeiro import elegivel as _com20_elegivel
+    if (_com12_preparar(db, comanda.barbearia_id)
+        or _com20_elegivel(comanda.barbearia_id, "COMANDA", comanda_id)):
         comanda = (
             db.query(models.Comanda)
             .filter(models.Comanda.id == comanda_id,

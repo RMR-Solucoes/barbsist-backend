@@ -179,3 +179,5 @@ else:
         app.include_router(comissoes_v2_consulta.router)
         from routers import comissoes_v2_admin
         app.include_router(comissoes_v2_admin.router)
+        from routers import devolucoes
+        app.include_router(devolucoes.router)

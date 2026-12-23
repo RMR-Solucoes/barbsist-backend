@@ -2463,7 +2463,7 @@ class PlanoCicloCliente(Base):
     periodo_inicio = Column(DateTime, nullable=False)
     periodo_fim = Column(DateTime, nullable=False)
     creditos_concedidos = Column(Integer, nullable=False)
-    referencia_mes = Column(String(20), nullable=True)
+    referencia_mes = Column(String(100), nullable=True)
     criado_em = Column(DateTime, nullable=False, default=datetime.now)
 
 

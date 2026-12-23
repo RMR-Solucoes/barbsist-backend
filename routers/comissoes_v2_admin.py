@@ -172,7 +172,7 @@ def registrar_intencao(d:Intencao,db=Depends(get_db_admin),u=Depends(admin_ou_ge
             import models
             from services.plano_service import referencia_cobranca_assinatura
             a=db.query(models.AssinaturaCliente).filter(models.AssinaturaCliente.id==d.raiz_id,
-                models.AssinaturaCliente.barbearia_id==t).with_for_update().first()
+                models.AssinaturaCliente.barbearia_id==t).with_for_update(of=models.AssinaturaCliente).first()
             if a is None:raise HTTPException(404,'Assinatura não encontrada')
             ref=referencia_cobranca_assinatura(a)
         return {'id':c.gravar_intencao(tenant=t,usuario_id=u.id,tipo=Tipo(d.tipo),raiz_id=d.raiz_id,

@@ -69,7 +69,7 @@ ciclos = Table(
     Column("periodo_inicio", DateTime, nullable=False),
     Column("periodo_fim", DateTime, nullable=False),
     Column("creditos_concedidos", Integer, nullable=False),
-    Column("referencia_mes", String(20), nullable=True),
+    Column("referencia_mes", String(100), nullable=True),
     Column(
         "criado_em", DateTime,
         nullable=False, default=datetime.now,
