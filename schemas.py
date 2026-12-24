@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictBool, model_validator
 from typing import Optional, Literal
 from datetime import datetime, date
 
@@ -848,8 +848,24 @@ class PagamentoPlanoResponse(BaseModel):
         from_attributes = True
 
 class RenovarAssinaturaRequest(BaseModel):
-    forma_pagamento: str
+    forma_pagamento: Literal["DINHEIRO", "PIX_MANUAL", "DEBITO", "CREDITO", "OUTRO"]
+    pagamento_confirmado: StrictBool
+    versao_renovacao: str = Field(pattern=r"^[0-9a-f]{64}$")
     observacoes: Optional[str] = None
+
+    @model_validator(mode="after")
+    def exigir_recebimento(self):
+        if self.pagamento_confirmado is not True:
+            raise ValueError("Confirme expressamente o recebimento do pagamento.")
+        return self
+
+
+class RenovacaoManualConsultaResponse(BaseModel):
+    assinatura_id: int
+    plano_id: int
+    valor: str
+    referencia: str
+    versao_renovacao: str
 
 
 class SuspenderAssinaturaRequest(BaseModel):
@@ -859,6 +875,10 @@ class SuspenderAssinaturaRequest(BaseModel):
 class ReativarAssinaturaRequest(BaseModel):
     forma_pagamento: Optional[str] = None
     observacoes: Optional[str] = None
+    # Reativação sem pagamento permanece inalterada. Se houver recebimento,
+    # a rota delega à mesma proteção da renovação paga.
+    pagamento_confirmado: Optional[StrictBool] = None
+    versao_renovacao: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 # =========================
 # REAGENDAMENTO

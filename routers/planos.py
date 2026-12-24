@@ -15,6 +15,7 @@ from schemas import (
     RegistrarPagamentoPlanoRequest,
     PagamentoPlanoResponse,
     RenovarAssinaturaRequest,
+    RenovacaoManualConsultaResponse,
     SuspenderAssinaturaRequest,
     ReativarAssinaturaRequest,
     TrocarPlanoAssinaturaRequest,
@@ -36,6 +37,7 @@ from services.plano_service import (
     listar_pagamentos_assinatura_service,
     listar_pagamentos_cliente_service,
     renovar_assinatura_service,
+    consultar_renovacao_manual_service,
     suspender_assinatura_service,
     reativar_assinatura_service,
     cancelar_assinatura_service,
@@ -182,6 +184,20 @@ def buscar_assinaturas_cliente(
 # ASSINATURAS — AÇÕES ESPECÍFICAS
 # Devem ficar antes de /assinaturas/{assinatura_id}.
 # ============================================================
+
+@router.get(
+    "/assinaturas/{assinatura_id}/renovar",
+    response_model=RenovacaoManualConsultaResponse,
+)
+def consultar_renovacao_manual(
+    assinatura_id: int,
+    db: Session = Depends(get_db),
+    usuario_logado=Depends(admin_gerente_ou_recepcao),
+):
+    return consultar_renovacao_manual_service(
+        db=db, assinatura_id=assinatura_id, usuario_logado=usuario_logado,
+    )
+
 
 @router.put(
     "/assinaturas/{assinatura_id}/renovar",

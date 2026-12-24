@@ -10,6 +10,7 @@ from services.plano_service import (
     confirmar_pagamento_assinatura_service,
     referencia_cobranca_assinatura,
     valor_cobranca_assinatura,
+    validar_sem_cobranca_online_pendente,
 )
 from services.comanda_service import (
     calcular_total_devido_comanda,
@@ -405,18 +406,23 @@ def _dict(c):
     }
 
 
-def _validar_assinatura_para_cobranca(db, aid, bid):
-    ass = db.query(models.AssinaturaCliente).filter(
+def _validar_assinatura_para_cobranca(db, aid, bid, *, bloquear=False):
+    query = db.query(models.AssinaturaCliente).filter(
         models.AssinaturaCliente.id == aid,
         models.AssinaturaCliente.barbearia_id == bid,
-    ).first()
+    ).populate_existing()
+    if bloquear:
+        query = query.with_for_update(of=models.AssinaturaCliente)
+    ass = query.first()
     if not ass:
         raise HTTPException(status_code=404, detail="Assinatura não encontrada.")
+    if (ass.status or "").upper() in ("CANCELADO", "ENCERRADO"):
+        raise HTTPException(409, "Assinatura cancelada ou encerrada.")
     plano_id_cobranca = ass.plano_programado_id or ass.plano_id
     plano = db.query(models.Plano).filter(
         models.Plano.id == plano_id_cobranca,
         models.Plano.barbearia_id == bid,
-    ).first()
+    ).populate_existing().first()
     if not plano or not plano.ativo:
         raise HTTPException(status_code=400, detail="Plano da assinatura não está disponível.")
     ref = referencia_cobranca_assinatura(ass, datetime.now())
@@ -426,7 +432,80 @@ def _validar_assinatura_para_cobranca(db, aid, bid):
         models.PagamentoPlano.status == "PAGO",
     ).first():
         raise HTTPException(status_code=409, detail=f"A referência {ref} já está paga.")
+    validar_sem_cobranca_online_pendente(db, ass)
     return ass, plano, ref
+
+
+def _versao_emissao_assinatura(ass, plano, ref):
+    # Escalares, nao instancias ORM: o refresh do token pode fazer commit e
+    # uma renovacao pode modificar a assinatura enquanto ele acontece.
+    return (ref, ass.plano_id, ass.plano_programado_id, ass.cliente_id,
+            ass.status, ass.status_pagamento, ass.data_ultimo_pagamento,
+            ass.data_proximo_vencimento, ass.data_fim, ass.dia_vencimento,
+            ass.primeiro_ciclo_processado, ass.fator_primeiro_ciclo,
+            ass.valor_proxima_cobranca, ass.usos_proximo_ciclo,
+            plano.id, plano.valor, plano.valor_pix, plano.valor_cartao,
+            plano.max_parcelas_cartao, plano.quantidade_servicos, plano.validade_dias)
+
+
+def _reservar_emissao_assinatura(db, aid, bid, versao, cobranca):
+    # Mesmo lock da renovacao manual. A reserva fica visivel e duravel
+    # ANTES de qualquer envio ao provedor, sem segurar lock durante rede.
+    ass, plano, ref = _validar_assinatura_para_cobranca(db, aid, bid, bloquear=True)
+    if _versao_emissao_assinatura(ass, plano, ref) != versao:
+        raise HTTPException(409, "Assinatura alterada durante a cobranca. Consulte o historico antes de continuar.")
+    db.add(cobranca)
+    db.flush()
+    cid = cobranca.id
+    db.commit()
+    return cid
+
+
+def _enviar_emissao_assinatura(db, cid, bid, token, payload, idem):
+    # Falha incerta nao apaga a reserva, nem permite outro POST. Eventual
+    # webhook pode encontrar a reserva por external_reference.
+    try:
+        order = _api("POST", "/v1/orders", token, payload,
+                     {"X-Idempotency-Key": idem})
+        f = _order_fields(order)
+        ext = payload["external_reference"]
+        if (not f["order_id"] or
+                (order.get("external_reference") is not None and order["external_reference"] != ext) or
+                (f["amount"] is not None and _amount(f["amount"]) != payload["total_amount"])):
+            raise ValueError("Resposta da emissao divergente")
+        c = db.query(models.MercadoPagoCobranca).filter(
+            models.MercadoPagoCobranca.id == cid,
+            models.MercadoPagoCobranca.barbearia_id == bid,
+            models.MercadoPagoCobranca.external_reference == ext,
+        ).populate_existing().with_for_update().first()
+        if c is None or (c.order_id and c.order_id != f["order_id"]) or (
+                c.payment_id and f["payment_id"] and c.payment_id != f["payment_id"]):
+            raise ValueError("Identidade da cobranca divergente")
+        if not c.order_id and not c.processado:
+            c.order_id = f["order_id"]
+            c.payment_id = f["payment_id"]
+            c.status = f["status"]
+            c.status_detail = f["status_detail"]
+            c.payment_method_id = f["payment_method_id"] or c.payment_method_id
+            c.payment_type_id = f["payment_type_id"] or c.payment_type_id
+            parcelas_confirmadas = (_order_payment(order).get("payment_method") or {}).get("installments")
+            if parcelas_confirmadas is not None:
+                c.installments = int(parcelas_confirmadas)
+                if c.installments < 1:
+                    raise ValueError("Quantidade de parcelas invalida")
+                c.valor_parcela = round(float(c.valor) / c.installments, 2)
+            c.qr_code = f["qr_code"]
+            c.qr_code_base64 = f["qr_code_base64"]
+            c.ticket_url = f["ticket_url"]
+        # Se um webhook ja vinculou a ordem, preservar a informacao mais
+        # recente, inclusive conciliacao e status terminal.
+        resposta = _dict(c)
+        db.commit()
+        return resposta
+    except Exception:
+        db.rollback()
+        # Nao incluir token, payload ou erro bruto do provedor.
+        raise HTTPException(502, "Resultado da emissao online incerto. Concilie a cobranca existente antes de tentar novamente.") from None
 
 
 def gerar_pix_assinatura_service(db, aid, email, u, base):
@@ -438,6 +517,7 @@ def gerar_pix_assinatura_service(db, aid, email, u, base):
             detail="Mercado Pago não está configurado/ativo para esta barbearia.",
         )
     ass, plano, ref = _validar_assinatura_para_cobranca(db, aid, bid)
+    versao = _versao_emissao_assinatura(ass, plano, ref)
     cli = db.query(models.Cliente).filter(models.Cliente.id == ass.cliente_id).first()
     payer = (email or (cli.email if cli else None) or "").strip()
     if "@" not in payer:
@@ -465,42 +545,34 @@ def gerar_pix_assinatura_service(db, aid, email, u, base):
         },
         "payer": {"email": payer},
     }
-    order = _api(
-        "POST",
-        "/v1/orders",
-        obter_access_token_valido(db, cfg),
-        payload,
-        {"X-Idempotency-Key": idem},
-    )
-    f = _order_fields(order)
+    # Refresh OAuth pode efetuar commit; executar antes do lock da assinatura.
+    plano_id = plano.id
+    acesso = obter_access_token_valido(db, cfg)
     c = models.MercadoPagoCobranca(
         barbearia_id=bid,
         assinatura_id=aid,
-        plano_id=plano.id,
+        plano_id=plano_id,
         origem_negocio="PLANO_CLIENTE",
         origem_id=aid,
-        order_id=f["order_id"],
-        payment_id=f["payment_id"],
         idempotency_key=idem,
         external_reference=ext,
         valor=valor,
         tipo_pagamento="PIX",
         installments=1,
-        valor_parcela=valor,
-        payment_method_id=f["payment_method_id"] or "pix",
-        payment_type_id=f["payment_type_id"] or "bank_transfer",
-        status=f["status"],
-        status_detail=f["status_detail"],
+        valor_parcela=round(valor / 1, 2),
+        payment_method_id="pix",
+        payment_type_id="bank_transfer",
+        status="pending",
+        status_detail="criacao_pendente_confirmacao",
         payer_email=payer,
-        qr_code=f["qr_code"],
-        qr_code_base64=f["qr_code_base64"],
-        ticket_url=f["ticket_url"],
         processado=False,
     )
-    db.add(c)
-    db.commit()
-    db.refresh(c)
-    return _dict(c)
+    try:
+        cid = _reservar_emissao_assinatura(db, aid, bid, versao, c)
+    except Exception:
+        db.rollback()
+        raise
+    return _enviar_emissao_assinatura(db, cid, bid, acesso, payload, idem)
 
 
 def gerar_cartao_assinatura_service(db, aid, dados, u, base):
@@ -512,6 +584,7 @@ def gerar_cartao_assinatura_service(db, aid, dados, u, base):
             detail="Mercado Pago não está configurado/ativo para esta barbearia.",
         )
     ass, plano, ref = _validar_assinatura_para_cobranca(db, aid, bid)
+    versao = _versao_emissao_assinatura(ass, plano, ref)
     parcelas = int(dados.installments or 1)
     max_parcelas = max(1, min(int(plano.max_parcelas_cartao or 1), 12))
     if parcelas < 1 or parcelas > max_parcelas:
@@ -559,39 +632,34 @@ def gerar_cartao_assinatura_service(db, aid, dados, u, base):
             ]
         },
     }
-    order = _api(
-        "POST",
-        "/v1/orders",
-        obter_access_token_valido(db, cfg),
-        payload,
-        {"X-Idempotency-Key": idem},
-    )
-    f = _order_fields(order)
+    # Refresh OAuth pode efetuar commit; executar antes do lock da assinatura.
+    plano_id = plano.id
+    acesso = obter_access_token_valido(db, cfg)
     c = models.MercadoPagoCobranca(
         barbearia_id=bid,
         assinatura_id=aid,
-        plano_id=plano.id,
+        plano_id=plano_id,
         origem_negocio="PLANO_CLIENTE",
         origem_id=aid,
-        order_id=f["order_id"],
-        payment_id=f["payment_id"],
         idempotency_key=idem,
         external_reference=ext,
         valor=valor,
         tipo_pagamento="CARTAO",
-        installments=f["installments"] or parcelas,
+        installments=parcelas,
         valor_parcela=round(valor / parcelas, 2),
-        payment_method_id=f["payment_method_id"] or pmid,
-        payment_type_id=f["payment_type_id"] or "credit_card",
-        status=f["status"],
-        status_detail=f["status_detail"],
+        payment_method_id=pmid,
+        payment_type_id="credit_card",
+        status="pending",
+        status_detail="criacao_pendente_confirmacao",
         payer_email=payer,
         processado=False,
     )
-    db.add(c)
-    db.commit()
-    db.refresh(c)
-    return _dict(c)
+    try:
+        cid = _reservar_emissao_assinatura(db, aid, bid, versao, c)
+    except Exception:
+        db.rollback()
+        raise
+    return _enviar_emissao_assinatura(db, cid, bid, acesso, payload, idem)
 
 
 def _comanda_do_cliente_para_cobranca(db, comanda_id, acesso):
@@ -1275,6 +1343,7 @@ def _processar_order_webhook(
             False,
             valor_pagamento=c.valor,
             aceitar_plano_cobrado=True,
+            cobranca_online_assinatura=True,
         )
     except HTTPException as exc:
         if exc.status_code != 409:

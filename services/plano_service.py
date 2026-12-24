@@ -1196,12 +1196,18 @@ def selecionar_plano_para_cobranca_service(
 
 def registrar_pagamento_plano_service(db, dados, usuario_logado):
     try:
-        assinatura = buscar_da_barbearia(db=db, model=models.AssinaturaCliente, registro_id=dados.assinatura_id, usuario=usuario_logado, mensagem_nao_encontrado="Assinatura não encontrada.")
+        assinatura = _assinatura_renovacao(db, dados.assinatura_id, usuario_logado)
+        referencia = referencia_cobranca_assinatura(assinatura)
+        ultimo_pagamento = assinatura.data_ultimo_pagamento
+        assinatura = _assinatura_renovacao(db, dados.assinatura_id, usuario_logado, bloquear=True)
+        if (referencia != referencia_cobranca_assinatura(assinatura)
+                or ultimo_pagamento != assinatura.data_ultimo_pagamento):
+            raise HTTPException(409, "Assinatura alterada durante o recebimento. Consulte o historico.")
         plano = selecionar_plano_para_cobranca_service(db, assinatura, usuario_logado)
         return confirmar_pagamento_assinatura_service(
             db=db, assinatura=assinatura, plano=plano, forma_pagamento=(dados.forma_pagamento or "PIX").upper(),
             observacoes="Pagamento manual confirmado no BarbSist", usuario_id=getattr(usuario_logado, "id", None),
-            com20_manual=True,
+            referencia_mes=referencia, com20_manual=True,
         )
     except HTTPException:
         db.rollback(); raise
@@ -1498,19 +1504,130 @@ def listar_historico_troca_plano_service(
     )
 
 
+# COM09: a renovação paga exige a fotografia da cobrança e o recebimento
+# explícito. Não altera o motor transacional, nem a reativação sem pagamento.
+FORMAS_RENOVACAO_MANUAL = frozenset({
+    "DINHEIRO", "PIX_MANUAL", "DEBITO", "CREDITO", "OUTRO"
+})
+
+
+def _assinatura_renovacao(db, assinatura_id, usuario_logado, *, bloquear=False):
+    tenant = obter_barbearia_id(usuario_logado)
+    query = db.query(models.AssinaturaCliente).filter(
+        models.AssinaturaCliente.id == assinatura_id,
+        models.AssinaturaCliente.barbearia_id == tenant,
+    ).populate_existing()
+    if bloquear:
+        query = query.with_for_update(of=models.AssinaturaCliente)
+    assinatura = query.first()
+    if assinatura is None:
+        raise HTTPException(404, "Assinatura não encontrada.")
+    if (assinatura.status or "").upper() in (STATUS_CANCELADO, STATUS_ENCERRADO):
+        raise HTTPException(409, "Assinatura cancelada ou encerrada não pode ser renovada.")
+    return assinatura
+
+
+def validar_sem_cobranca_online_pendente(db, assinatura):
+    # Inclui reserva duravel antes do POST ao gateway e pagamentos
+    # aprovados ainda nao conciliados. Deve ser chamado sob lock da
+    # assinatura em qualquer fluxo que possa iniciar um recebimento.
+    encerradas = ("cancelled", "canceled", "rejected", "refunded",
+                  "charged_back", "expired")
+    pendente = db.query(models.MercadoPagoCobranca.id).filter(
+        models.MercadoPagoCobranca.barbearia_id == assinatura.barbearia_id,
+        models.MercadoPagoCobranca.assinatura_id == assinatura.id,
+        models.MercadoPagoCobranca.processado.is_(False),
+        ~models.MercadoPagoCobranca.status.in_(encerradas),
+    ).first()
+    if pendente is not None:
+        raise HTTPException(409, "Existe cobrança online não conciliada. Concilie-a antes de iniciar outro pagamento.")
+
+
+def _fotografia_renovacao(db, assinatura, usuario_logado):
+    import hashlib
+    import json
+
+    plano = selecionar_plano_para_cobranca_service(db, assinatura, usuario_logado)
+    # O preço da renovação manual é o mesmo do motor já publicado,
+    # inclusive proporcionalidade da primeira cobrança e plano programado.
+    valor = valor_cobranca_assinatura(assinatura, plano.valor)
+    if not math.isfinite(valor) or valor <= 0:
+        raise HTTPException(409, "Valor da renovação inválido.")
+    referencia = referencia_cobranca_assinatura(assinatura)
+    _validar_pagamento_nao_duplicado(db, assinatura.id, referencia)
+
+    validar_sem_cobranca_online_pendente(db, assinatura)
+
+    dados = {
+        "assinatura_id": assinatura.id,
+        "plano_id": plano.id,
+        "valor": format(valor, ".2f"),
+        "referencia": referencia,
+    }
+    estado = {
+        **dados,
+        "tenant": assinatura.barbearia_id,
+        "usuario": getattr(usuario_logado, "id", None),
+        "plano_atual": assinatura.plano_id,
+        "plano_programado": assinatura.plano_programado_id,
+        "status": assinatura.status,
+        "status_pagamento": assinatura.status_pagamento,
+        "ultimo_pagamento": assinatura.data_ultimo_pagamento,
+        "vencimento": assinatura.data_proximo_vencimento,
+        "fim": assinatura.data_fim,
+        "dia": assinatura.dia_vencimento,
+        "primeiro_ciclo_processado": assinatura.primeiro_ciclo_processado,
+        "usos_proximo_ciclo": assinatura.usos_proximo_ciclo,
+        "usos_disponiveis": assinatura.usos_disponiveis,
+        "fator_primeiro_ciclo": assinatura.fator_primeiro_ciclo,
+        "usos_plano": plano.quantidade_servicos,
+        "validade_plano": plano.validade_dias,
+    }
+    dados["versao_renovacao"] = hashlib.sha256(
+        json.dumps(estado, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    return dados, plano
+
+
+def consultar_renovacao_manual_service(db, assinatura_id, usuario_logado):
+    assinatura = _assinatura_renovacao(db, assinatura_id, usuario_logado)
+    dados, _ = _fotografia_renovacao(db, assinatura, usuario_logado)
+    return dados
+
+
 def renovar_assinatura_service(db, assinatura_id: int, dados, usuario_logado):
     try:
-        assinatura = buscar_da_barbearia(db=db, model=models.AssinaturaCliente, registro_id=assinatura_id, usuario=usuario_logado, mensagem_nao_encontrado="Assinatura não encontrada.")
-        plano = selecionar_plano_para_cobranca_service(db, assinatura, usuario_logado)
+        forma = getattr(dados, "forma_pagamento", None)
+        versao = getattr(dados, "versao_renovacao", None)
+        if getattr(dados, "pagamento_confirmado", None) is not True:
+            raise HTTPException(422, "Confirme expressamente o recebimento do pagamento.")
+        if not isinstance(forma, str) or forma not in FORMAS_RENOVACAO_MANUAL:
+            raise HTTPException(422, "Selecione uma forma de pagamento manual válida.")
+        if not isinstance(versao, str) or len(versao) != 64:
+            raise HTTPException(422, "Consulte os dados atuais da renovação.")
+        # A fotografia é recalculada sob o mesmo bloqueio usado na gravação.
+        # Uma segunda requisição com a fotografia anterior não renova o próximo ciclo.
+        assinatura = _assinatura_renovacao(db, assinatura_id, usuario_logado, bloquear=True)
+        atual, plano = _fotografia_renovacao(db, assinatura, usuario_logado)
+        if versao != atual["versao_renovacao"]:
+            raise HTTPException(409, "Dados da renovação alterados. Consulte a assinatura e o histórico antes de confirmar novamente.")
+        observacoes = getattr(dados, "observacoes", None)
         return confirmar_pagamento_assinatura_service(
-            db=db, assinatura=assinatura, plano=plano, forma_pagamento=(dados.forma_pagamento or "PIX").upper(),
-            observacoes=getattr(dados, "observacoes", None) or "Renovação manual do plano", usuario_id=getattr(usuario_logado, "id", None),
+            db=db, assinatura=assinatura, plano=plano, forma_pagamento=forma,
+            observacoes=("Recebimento manual expressamente confirmado" +
+                         ("; " + observacoes if observacoes else "")),
+            usuario_id=getattr(usuario_logado, "id", None),
+            referencia_mes=atual["referencia"],
+            valor_pagamento=float(atual["valor"]),
             com20_manual=True,
         )
     except HTTPException:
-        db.rollback(); raise
-    except Exception as erro:
-        db.rollback(); raise HTTPException(status_code=500, detail=f"Erro ao renovar assinatura: {str(erro)}")
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        logger.exception("Falha interna na renovação manual")
+        raise HTTPException(status_code=500, detail="Erro ao renovar assinatura. Consulte o histórico antes de tentar novamente.")
 
 
 # =========================
@@ -1731,6 +1848,7 @@ def confirmar_pagamento_assinatura_service(
     valor_pagamento: float | None = None,
     aceitar_plano_cobrado: bool = False,
     *, com20_manual: bool = False,
+    cobranca_online_assinatura: bool = False,
 ):
     referencia = referencia_mes or referencia_cobranca_assinatura(
         assinatura, datetime.now()
@@ -1744,6 +1862,7 @@ def confirmar_pagamento_assinatura_service(
                 models.AssinaturaCliente.barbearia_id
                 == assinatura.barbearia_id,
             )
+            .populate_existing()
             .with_for_update(of=models.AssinaturaCliente)
             .first()
         )
@@ -1753,6 +1872,12 @@ def confirmar_pagamento_assinatura_service(
                 status_code=404,
                 detail="Assinatura não encontrada.",
             )
+
+        # Todo recebimento, inclusive pela comanda e rota manual legada,
+        # verifica a reserva sob o mesmo lock. Apenas o webhook da propria
+        # cobranca de assinatura, ja autenticado e vinculado, e excecao.
+        if not cobranca_online_assinatura or com20_manual:
+            validar_sem_cobranca_online_pendente(db, assinatura_bloqueada)
 
         com12_preparar(
             db, assinatura_bloqueada.barbearia_id,
