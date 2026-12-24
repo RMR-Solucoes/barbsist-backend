@@ -243,11 +243,18 @@ class ConstrutorLote:
                     if dec is None:
                         if self._sem_regra(t,tipo,esc):
                             omitidos.append((tipo,i['id']));continue
-                        raise FalhaComissao('Atribuicao obrigatoria para produto com regra aplicavel')
+                        if row['barbeiro_id'] is not None:
+                            raise FalhaComissao('Atribuicao obrigatoria para produto com regra aplicavel')
+                        # Venda da propria loja: a origem bloqueada confirma que
+                        # nao existe vendedor profissional. Nao inventar intencao,
+                        # beneficiario ou regra: lacrar evento sem comissao.
+                        dec=Decisao(False,None,())
+                        evid.setdefault('produtos_loja_sem_profissional',[]).append(i['id'])
                     try:
                         e=self._evento(t,tipo,i['id'],dinheiro(row['subtotal']),row['quantidade'],dec,esc)
                     except RegraAusente:
                         omitidos.append((tipo,i['id']));continue
-                eventos.append(e);evid['intencoes'].append(intent['id'])
+                eventos.append(e)
+                if intent is not None:evid['intencoes'].append(intent['id'])
         else:raise FalhaComissao('Origem invalida')
         return Lote(t,origem,entidade.id,tuple(eventos),canon(evid),tuple(omitidos))
