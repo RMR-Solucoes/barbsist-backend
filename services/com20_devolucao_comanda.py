@@ -69,9 +69,16 @@ def devolver_comanda(db, *, comanda_id, usuario, referencia=None, motivo=None, d
     if q('SELECT id FROM usos_planos WHERE comanda_id=:r FOR SHARE',r=comanda_id).first() is not None:
         reject('Comanda com usos de plano exige conciliacao')
     legacy=q('SELECT * FROM comissoes WHERE comanda_id=:r FOR SHARE',r=comanda_id).mappings().all()
-    if (len(legacy)!=1 or legacy[0]['barbearia_id']!=tenant
-        or legacy[0]['barbeiro_id']!=comanda['barbeiro_id']
-        or legacy[0]['valor_servico']!=0 or legacy[0]['valor_comissao']!=0):
+    if comanda['barbeiro_id'] is None:
+        # Venda da loja nao cria comissao tradicional. A ausencia e valida
+        # apenas se o lacre verificado nao possuir creditos ou beneficiarios.
+        if legacy or fatos or any(e.atribuicao is None or e.atribuicao.origem_venda!=0
+                                  or e.atribuicao.barbeiro is not None or e.participantes
+                                  for e in lote.eventos):
+            reject('Venda da loja possui vinculo de comissao divergente')
+    elif (len(legacy)!=1 or legacy[0]['barbearia_id']!=tenant
+          or legacy[0]['barbeiro_id']!=comanda['barbeiro_id']
+          or legacy[0]['valor_servico']!=0 or legacy[0]['valor_comissao']!=0):
         reject('Comissao tradicional nao comprovada como zero')
     if any(e.tipo.value!='PRODUTO_COMANDA' for e in lote.eventos) or any(t.value!='PRODUTO_COMANDA' for t,_ in lote.sem_regra):
         reject('Lacre contem origem diferente de produto em comanda')
@@ -83,6 +90,20 @@ def devolver_comanda(db, *, comanda_id, usuario, referencia=None, motivo=None, d
         item=by_id[e.origem_id]
         if e.quantidade!=item['quantidade'] or e.base_total!=dinheiro(item['subtotal']):
             reject('Item diverge do historico lacrado')
+    if comanda['barbeiro_id'] is None:
+        # As origens persistidas devem corresponder aos eventos originais,
+        # inclusive quando todos os creditos sao zero ou nao existe regra.
+        origins=q("""SELECT * FROM public.origens_venda_produto
+            WHERE comanda_id=:r ORDER BY id FOR SHARE""",r=comanda_id).mappings().all()
+        by_event={e.origem_id for e in lote.eventos}
+        if len(origins)!=len(by_event) or {o['item_comanda_id'] for o in origins}!=by_event:
+            reject('Origens de venda da loja divergem do lacre')
+        for o in origins:
+            i=by_id[o['item_comanda_id']]
+            if (o['barbearia_id']!=tenant or o['origem_venda']!=0 or o['barbeiro_id'] is not None
+                or o['produto_id']!=i['produto_id'] or o['quantidade']!=i['quantidade']
+                or dinheiro(o['subtotal'])!=dinheiro(i['subtotal'])):
+                reject('Origem de produto da loja divergente')
     quantities=defaultdict(int)
     total=Decimal('0.00')
     for item in items:
