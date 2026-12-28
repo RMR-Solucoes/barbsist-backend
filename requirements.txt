@@ -29,3 +29,5 @@ typing-inspection==0.4.2
 typing_extensions==4.15.0
 uvicorn==0.47.0
 resend>=2.0.0
+# PUSH-01B: transporte Web Push, carregado apenas pelo worker
+pywebpush==2.2.1

@@ -101,6 +101,7 @@ app.add_middleware(
         r"https://barbsist-frontend-[a-z0-9-]+"
         r"-aulaipros-projects\.vercel\.app"
     ),
+    expose_headers=["X-BarbSist-Push-Token"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -155,6 +156,11 @@ app.include_router(financeiro_plataforma.router)
 app.include_router(parceiros_router)
 app.include_router(portal_parceiro_router)
 app.include_router(portal_cliente_router)
+
+# PUSH-01B: canal isolado, desativado por padrao. Nao executa migracoes ou worker.
+if os.getenv("BARBSIST_PUSH_API_ATIVA", "").strip().lower() in ("1", "true", "sim"):
+    from barbsist_push.router import router as _push_router
+    app.include_router(_push_router)
 
 # F2.3J - API de notificacoes.
 # Desativada por padrao ate migracao e homologacao HTTP.

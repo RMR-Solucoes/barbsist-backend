@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta
 import re
 from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from portal_cliente.models import PortalClienteConfiguracao
 from portal_cliente.security import bearer_cliente, obter_acesso_cliente
@@ -574,6 +574,7 @@ def criar_agendamento_online(
     dados: AgendamentoOnlineCreate,
     db: Session = Depends(get_db),
     credenciais: HTTPAuthorizationCredentials | None = Depends(bearer_cliente),
+    resposta: Response = None,
 ):
     barbearia = obter_barbearia_publica(
         db,
@@ -659,13 +660,27 @@ def criar_agendamento_online(
         origem="ONLINE",
     )
 
-    return criar_agendamento_service(
+    agendamento = criar_agendamento_service(
         db=db,
         dados=dados_agendamento,
         usuario_logado=criar_contexto_publico(
             barbearia.id
         ),
     )
+    # PUSH-01B: somente a resposta da criacao confirmada pode autorizar
+    # a inscricao guest desta reserva. Nunca emitir em consulta por telefone.
+    # Falha deste canal opcional nao altera o agendamento confirmado.
+    try:
+        import os as _os_push
+        if _os_push.getenv("BARBSIST_PUSH_API_ATIVA", "").strip().lower() in ("1", "true", "sim"):
+            from barbsist_push.core import gerar_capacidade
+            capacidade = gerar_capacidade(barbearia.id, agendamento.id, agendamento.cliente_id)
+            if capacidade and resposta is not None:
+                resposta.headers["X-BarbSist-Push-Token"] = capacidade
+                resposta.headers["Cache-Control"] = "no-store"
+    except Exception:
+        pass
+    return agendamento
 
 
 @router.get("/{barbearia_slug}/consultar")
