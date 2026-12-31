@@ -85,6 +85,13 @@ app = FastAPI(
     version="1.0.0"
 )
 
+# ACADEMY06: catálogo didático, sem banco
+if __package__:
+    from .barbsist_academy import router as academy_public_router
+else:
+    from barbsist_academy import router as academy_public_router
+app.include_router(academy_public_router)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
